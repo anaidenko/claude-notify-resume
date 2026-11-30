@@ -4,6 +4,18 @@ Notable changes to this plugin. Versions follow [semver](https://semver.org);
 the `version` field in `.claude-plugin/plugin.json` is what makes an update
 reachable to installed copies (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## Unreleased
+
+### Changed
+
+- `Replied` no longer fires for every background agent or command that reports
+  back. Each one that finishes wakes the session, which replies, so delegating
+  to agents or waiting on CI used to send a banner per step. Such a reply now
+  stays quiet while other background work is still running; the reply after
+  the last one, which carries the result, still sends. Commands count only if
+  they were started since your latest message. Replies to your own messages
+  and every dialog status are unchanged.
+
 ## 1.6.1 — 2026-11-17
 
 ### Changed

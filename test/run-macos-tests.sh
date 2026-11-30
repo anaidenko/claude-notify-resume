@@ -142,6 +142,88 @@ write_pending "$TITLE_RECORD" "$ASK_USE"
 check "pending tool: the title line is unchanged" "Fix the geofence rounding bug" \
     "$(pending_payload | node "$REPO_ROOT/scripts/notify-parse.js" | sed -n 4p)"
 
+# The sixth line is "1" when the turn was started by a background agent rather
+# than by the user, and another agent is still running. Each finished agent
+# wakes the main session, and each such turn used to send a Replied banner. The
+# turn after the last agent must still send one: it carries the final answer.
+# Records copy the real shapes: a launch is a tool_result whose toolUseResult
+# says isAsync, a completion is a <task-id> in any later record (often a
+# queue-operation written mid-turn), and the hand-back that wakes the session
+# is a peer record.
+HUMAN_PROMPT='{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"Review the branch"},"sessionId":"s1"}'
+SLASH_PROMPT='{"type":"user","message":{"role":"user","content":"<command-name>/review</command-name>"},"sessionId":"s1"}'
+SKILL_META='{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill"}]},"sessionId":"s1"}'
+launched() {
+    printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"%s"},"sessionId":"s1"}' "$1" "$1"
+}
+resumed() {
+    printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_r%s","content":"Resuming agent"}]},"toolUseResult":{"success":true,"resumedAgentId":"%s"},"sessionId":"s1"}' "$1" "$1"
+}
+queued_done() {
+    printf '{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\\n<task-id>%s</task-id>\\n<status>completed</status>\\n</task-notification>","sessionId":"s1"}' "$1"
+}
+handback() {
+    printf '{"type":"user","isMeta":true,"origin":{"kind":"peer","from":"%s","senderTaskId":"%s","handback":true},"message":{"role":"user","content":"<agent-message from=\\"%s\\"> [Subagent hand-back] Report"},"sessionId":"s1"}' "$1" "$1" "$1"
+}
+bash_woke() {
+    printf '{"type":"user","origin":{"kind":"task-notification","producer":"session-task"},"message":{"role":"user","content":"<task-notification>\\n<task-id>%s</task-id>\\n<status>completed</status>\\n</task-notification>"},"sessionId":"s1"}' "$1"
+}
+bash_launched() {
+    printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":"Command running in background"}]},"toolUseResult":{"backgroundTaskId":"%s"},"sessionId":"s1"}' "$1" "$1"
+}
+
+agents_running() {
+    pending_payload "${1:-}" | node "$REPO_ROOT/scripts/notify-parse.js" | sed -n 6p
+}
+
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(launched a2)" "$TEXT_REPLY" \
+    "$(queued_done a1)" "$(handback a1)" "$TEXT_REPLY"
+check "agents: a hand-back with another agent running" "1" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(launched a2)" "$TEXT_REPLY" \
+    "$(queued_done a1)" "$(handback a1)" "$TEXT_REPLY" \
+    "$(queued_done a2)" "$(handback a2)" "$TEXT_REPLY"
+check "agents: the last hand-back is not quiet" "" "$(agents_running)"
+# Two hand-backs in the logs had no <task-id> before the turn ended, so the
+# hand-back itself must count as the agent finishing.
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(launched a2)" "$TEXT_REPLY" \
+    "$(handback a1)" "$TEXT_REPLY" "$(handback a2)" "$TEXT_REPLY"
+check "agents: a hand-back alone marks the agent finished" "" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(launched a2)" "$TEXT_REPLY"
+check "agents: the user's own turn is never quiet" "" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$TEXT_REPLY" "$(handback a1)" "$TEXT_REPLY" \
+    "$SLASH_PROMPT" "$SKILL_META" "$(launched a2)" "$TEXT_REPLY"
+check "agents: a slash command counts as the user's turn" "" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(launched a2)" "$TEXT_REPLY" \
+    "$(handback a1)" "$TEXT_REPLY" "$(resumed a1)" "$TEXT_REPLY" \
+    "$(handback a2)" "$TEXT_REPLY"
+check "agents: a resumed agent is running again" "1" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(bash_launched b1)" "$TEXT_REPLY" \
+    "$(bash_woke b1)" "$TEXT_REPLY"
+check "agents: a background command woke it, an agent still runs" "1" "$(agents_running)"
+# A background command counts too ("waiting for CI"), but only one started since
+# the user last wrote. A few never finish (dev servers, logcat), and one left
+# over from an earlier request must not silence the next.
+write_pending "$HUMAN_PROMPT" "$(bash_launched b1)" "$(bash_launched b2)" "$TEXT_REPLY" \
+    "$(bash_woke b1)" "$TEXT_REPLY"
+check "agents: a background command still running" "1" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(bash_launched b1)" "$(bash_launched b2)" "$TEXT_REPLY" \
+    "$(bash_woke b1)" "$TEXT_REPLY" "$(queued_done b2)" "$(bash_woke b2)" "$TEXT_REPLY"
+check "agents: the last background command is not quiet" "" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(bash_launched server)" "$TEXT_REPLY" \
+    "$HUMAN_PROMPT" "$(bash_launched b1)" "$(bash_launched b2)" "$TEXT_REPLY" \
+    "$(bash_woke b1)" "$(queued_done b2)" "$TEXT_REPLY"
+check "agents: a command from an earlier request does not count" "" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(bash_launched server)" "$TEXT_REPLY" \
+    "$SLASH_PROMPT" "$(bash_launched b1)" "$TEXT_REPLY" "$(bash_woke b1)" "$TEXT_REPLY"
+check "agents: a slash command also starts a new request" "" "$(agents_running)"
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$TEXT_REPLY" "$HUMAN_PROMPT" \
+    "$(bash_launched b1)" "$TEXT_REPLY" "$(bash_woke b1)" "$TEXT_REPLY"
+check "agents: an agent from an earlier request still counts" "1" "$(agents_running)"
+check "agents: a missing transcript is not quiet" "" "$(agents_running /nonexistent/transcript.jsonl)"
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(launched a2)" "$TEXT_REPLY" \
+    "$(handback a1)" '{"type":"user","message":{"content":"<task-id>a2' "$TEXT_REPLY"
+check "agents: an unparsable line is skipped" "1" "$(agents_running)"
+
 printf '\nDispatch\n'
 
 SENT="$(capture "$REPO_ROOT/scripts/notify-macos.sh" "Replied" "Fix the geofence rounding bug" "s1" "$REPO_ROOT")"
@@ -547,6 +629,22 @@ check "muting Permission needed still mutes a Bash dialog" "muted" "$(sent_or_mu
 write_pending "$TITLE_RECORD" "$ASK_USE"
 refine_probe "Permission needed" CLAUDE_NOTIFY_TEST=1
 contains "the test marker wraps the refined status" "-title TEST · Question for you " "$(cat "$STUB_LOG")"
+
+printf '\nBackground agents\n'
+
+# A turn woken by a finished agent stays quiet while another one runs, so a
+# fan-out of five agents sends one banner at the end instead of five. Only
+# Replied: a dialog in that turn still needs the user.
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(launched a2)" "$TEXT_REPLY" \
+    "$(handback a1)" "$TEXT_REPLY"
+refine_probe "Replied"
+check "Replied is quiet while another agent runs" "muted" "$(sent_or_muted)"
+refine_probe "Permission needed"
+check "a dialog still fires while agents run" "sent" "$(sent_or_muted)"
+write_pending "$HUMAN_PROMPT" "$(launched a1)" "$(launched a2)" "$TEXT_REPLY" \
+    "$(handback a1)" "$TEXT_REPLY" "$(handback a2)" "$TEXT_REPLY"
+refine_probe "Replied"
+check "Replied fires after the last agent" "sent" "$(sent_or_muted)"
 
 printf 'garbage\n{"type":"assistant","message":{"content":[{"type":"tool_use"\n\001\n' >"$PENDING_TRANSCRIPT"
 refine_probe "Permission needed"

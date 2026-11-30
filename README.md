@@ -72,6 +72,14 @@ Updates can also arrive on their own: `/plugin` → **Marketplaces** → `anaide
 | `Input needed` | An MCP server opened an elicitation form |
 | `Background agent needs you` / `finished` | A background session wants input, or ended |
 
+When Claude hands work to background agents or commands (a build, a CI
+watch), each one that finishes wakes the session and it replies. Those replies
+stay quiet while other background work is still running, so you get one
+`Replied` when the last piece finishes instead of one per agent or check. A
+command started before your latest message does not count, so a dev server left
+running keeps a reply quiet only until you write again. Replies to your own
+messages and every dialog status always arrive.
+
 `Permission needed`, `Question for you` and `Plan ready` come about 6 seconds
 after the dialog opens, and only if it is still open then. A dialog you answer
 straight away sends no banner.

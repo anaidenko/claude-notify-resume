@@ -80,6 +80,16 @@ SESSION_ID="$(printf '%s\n' "$FIELDS" | sed -n 1p)"
 CWD="$(printf '%s\n' "$FIELDS" | sed -n 3p)"
 CHAT="$(printf '%s\n' "$FIELDS" | sed -n 4p)"
 PENDING_TOOL="$(printf '%s\n' "$FIELDS" | sed -n 5p)"
+AGENTS_RUNNING="$(printf '%s\n' "$FIELDS" | sed -n 6p)"
+
+# Each background agent or command that finishes wakes the session, which
+# replies, so a fan-out of five agents used to send five Replied banners. Stay
+# quiet while other background work is still running; the turn after the last
+# piece, which carries the final answer, still sends. Only Replied: a dialog in
+# such a turn needs you.
+if [ "$STATUS" = "Replied" ] && [ "$AGENTS_RUNNING" = "1" ]; then
+    exit 0
+fi
 
 # Claude asking a question and a finished plan awaiting approval both arrive as
 # `permission_prompt`, in the CLI and VS Code alike, so both used to read

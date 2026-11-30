@@ -216,6 +216,18 @@ do not "improve" error handling by surfacing errors to the user.
   because in zsh `log` is a builtin that fails silently behind `2>/dev/null`; and
   `notify.sh` missing from the transcripts proves nothing, because of the
   `command hook N` masking above.
+- **A finished background agent does not always start a turn.** If the session
+  is busy, its result lands mid-turn as a `queue-operation` record, and no
+  `peer` or `task-notification` turn follows. So "running" means a launch
+  (`toolUseResult.isAsync`) with no `<task-id>` in *any* later record, plus the
+  hand-back itself, which twice in the logs came before its `<task-id>`. Replay
+  real transcripts by cutting at the turn's last assistant record, not at the
+  next turn's start. The next agent's `enqueue` is written before that start,
+  and cutting there showed 8 quiet turns where the truth was 47. The same
+  mistake, looking for completions only in turn records, once made 72 of 195
+  background commands look endless. Searching every record left 16 of 446
+  (dev servers, logcat), which is why commands only count since the last
+  prompt.
 - **`npx <this package>` inside this repo fails with `command not found`.** npx
   sees that the current project *is* `@anaidenko/claude-notify-resume`, so it
   looks for the bin in the local `node_modules/.bin`, which is empty, instead of
